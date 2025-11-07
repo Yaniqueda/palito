@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sombras do Horizonte — Mini Ação JS</title>
+  <style>
+    :root {
+      --bg: #0b0f1a;
+      --panel: #121728cc;
+      --accent: #6cf0ff;
+      --good: #7CFF7A;
+      --bad: #ff6b6b;
+      --text: #e8eefc;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 800px at 70% 20%, #101728, var(--bg));
+      color: var(--text);
+      font-family: Inter, system-ui, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+    }
+    .ui {
+      position: absolute; inset: 0; pointer-events: none;
+    }
+    .topbar {
+      position: absolute; left: 16px; top: 16px; display: flex; gap: 12px; align-items: center;
+      background: var(--panel); border: 1px solid #1f2742; padding: 10px 12px; border-radius: 14px; backdrop-filter: blur(6px);
+    }
+    .stat { font-size: 14px; opacity: 0.95; }
+    .stat b { color: var(--accent); }
+    .btns { position: absolute; right: 16px; top: 16px; display: flex; gap: 8px; }
+    .btns button, .center button {
+      pointer-events: auto; cursor: pointer; border: 1px solid #243053; background: #0f1426; color: var(--text); padding: 10px 14px; border-radius: 12px; font-weight: 600; letter-spacing: .2px;
+      transition: transform .08s ease, background .2s ease, border-color .2s ease; box-shadow: 0 6px 16px rgba(0,0,0,.25);
+    }
+    .btns button:hover, .center button:hover { transform: translateY(-1px); background: #121a33; border-color: #2f3f6d; }
+
+    .center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+    .panel {
+      background: var(--panel); border: 1px solid #222c4a; padding: 20px 22px; border-radius: 16px; backdrop-filter: blur(8px);
+      max-width: 640px; width: min(92vw, 640px);
+    }
+    h1 { margin: 0 0 8px 0; font-size: 24px; letter-spacing: .3px; }
+    p { margin: 6px 0; opacity: .9; }
+    code.k { background: #0f1426; border: 1px solid #27345f; padding: 2px 6px; border-radius: 6px; }
+
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div class="ui" id="ui">
+    <div class="topbar">
+      <div class="stat">Vida: <b id="hp">100</b></div>
+      <div class="stat">Pontuação: <b id="score">0</b></div>
+      <div class="stat">Fase: <b id="wave">1</b></div>
+    </div>
+    <div class="btns">
+      <button id="pauseBtn" aria-label="Pausar/Retomar">⏯️ Pausar</button>
+      <button id="restartBtn" aria-label="Reiniciar">🔄 Reiniciar</button>
+    </div>
+
+    <div class="center" id="startScreen">
+      <div class="panel">
+        <h1>Sombras do Horizonte — Mini Ação</h1>
+        <p>Use <code class="k">WASD</code> para mover, <code class="k">Mouse</code> para mirar e clicar para atirar.</p>
+        <p>Desvie dos inimigos, derrote-os para ganhar pontos. Sobreviva às ondas!</p>
+        <div style="height:10px"></div>
+        <button id="startBtn">Começar</button>
+      </div>
+    </div>
+
+    <div class="center" id="gameOver" style="display:none">
+      <div class="panel">
+        <h1>Game Over</h1>
+        <p>Sua pontuação: <b id="finalScore">0</b></p>
+        <div style="height:10px"></div>
+        <button id="againBtn">Jogar de novo</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ======= Utilidades =======
+    const rand = (min, max) => Math.random() * (max - min) + min;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const dist = (x1,y1,x2,y2) => Math.hypot(x2-x1, y2-y1);
+
+    // ======= Canvas e escala Retina =======
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    let DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+
+    function resize() {
+      DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      canvas.width = Math.floor(innerWidth * DPR);
+      canvas.height = Math.floor(innerHeight * DPR);
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    // ======= Estado do jogo =======
+    const state = {
+      running: false,
+      paused: false,
+      wave: 1,
+      score: 0,
+      time: 0,
+      enemies: [],
+      bullets: [],
+      particles: [],
+      spawnTimer: 0,
+      player: {
+        x: innerWidth/2,
+        y: innerHeight/2,
+        r: 14,
+        speed: 250,
+        hp: 100,
+        fireRate: 180, // ms
+        lastShot: 0,
+      }
+    };
+
+    // ======= Entrada (teclado e mouse) =======
+    const keys = new Set();
+    addEventListener('keydown', e => { keys.add(e.key.toLowerCase()); if(['w','a','s','d',' '].includes(e.key.toLowerCase())) e.preventDefault(); });
+    addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+
+    const mouse = { x: innerWidth/2, y: innerHeight/2, down: false };
+    addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+    addEventListener('mousedown', () => mouse.down = true);
+    addEventListener('mouseup', () => mouse.down = false);
+
+    // ======= UI =======
+    const hpEl = document.getElementById('hp');
+    const scoreEl = document.getElementById('score');
+    const waveEl = document.getElementById('wave');
+    const startScreen = document.getElementById('startScreen');
+    const gameOverEl = document.getElementById('gameOver');
+    const finalScoreEl = document.getElementById('finalScore');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const startBtn = document.getElementById('startBtn');
+    const againBtn = document.getElementById('againBtn');
+
+    pauseBtn.onclick = () => { if (!state.running) return; state.paused = !state.paused; pauseBtn.textContent = state.paused ? '▶️ Retomar' : '⏯️ Pausar'; };
+    restartBtn.onclick = () => hardReset();
+    startBtn.onclick = () => startGame();
+    againBtn.onclick = () => hardReset();
+
+    function startGame() {
+      startScreen.style.display = 'none';
+      hardReset();
+    }
+
+    function hardReset() {
+      Object.assign(state, {
+        running: true,
+        paused: false,
+        wave: 1,
+        score: 0,
+        time: 0,
+        spawnTimer: 0,
+        enemies: [],
+        bullets: [],
+        particles: [],
+        player: { x: innerWidth/2, y: innerHeight/2, r: 14, speed: 250, hp: 100, fireRate: 180, lastShot: 0 }
+      });
+      pauseBtn.textContent = '⏯️ Pausar';
+      gameOverEl.style.display = 'none';
+    }
+
+    function gameOver() {
+      state.running = false;
+      gameOverEl.style.display = 'grid';
+      finalScoreEl.textContent = state.score;
+    }
+
+    // ======= Sistema de partículas simples =======
+    function spawnBurst(x,y,color,count=10) {
+      for (let i=0;i<count;i++) {
+        state.particles.push({
+          x, y,
+          vx: rand(-2,2), vy: rand(-2,2),
+          life: rand(0.3,0.7),
+          color,
+        });
+      }
+    }
+
+    function updateParticles(dt) {
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        p.x += p.vx * 60 * dt;
+        p.y += p.vy * 60 * dt;
+        p.life -= dt;
+        if (p.life <= 0) state.particles.splice(i,1);
+      }
+    }
+
+    function drawParticles() {
+      for (const p of state.particles) {
+        ctx.globalAlpha = Math.max(0, p.life * 1.5);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x-1.5, p.y-1.5, 3, 3);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // ======= Lógica de jogo =======
+    function spawnEnemy() {
+      const margin = 40;
+      let x, y;
+      // spawn nas bordas
+      const side = Math.floor(rand(0,4));
+      if (side === 0) { x = rand(-margin, innerWidth + margin); y = -margin; }
+      else if (side === 1) { x = innerWidth + margin; y = rand(-margin, innerHeight + margin); }
+      else if (side === 2) { x = rand(-margin, innerWidth + margin); y = innerHeight + margin; }
+      else { x = -margin; y = rand(-margin, innerHeight + margin); }
+
+      const speed = rand(60, 80) + state.wave * 6; // acelera por onda
+      const hp = 10 + Math.floor(state.wave * 2);
+      state.enemies.push({ x, y, r: 12, speed, hp });
+    }
+
+    function shoot() {
+      const now = performance.now();
+      if (now - state.player.lastShot < state.player.fireRate) return;
+      state.player.lastShot = now;
+      const angle = Math.atan2(mouse.y - state.player.y, mouse.x - state.player.x);
+      const speed = 460;
+      state.bullets.push({
+        x: state.player.x + Math.cos(angle) * (state.player.r + 6),
+        y: state.player.y + Math.sin(angle) * (state.player.r + 6),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0.9
+      });
+      spawnBurst(state.player.x, state.player.y, 'rgba(108,240,255,0.8)', 6);
+    }
+
+    // ======= Update e Draw =======
+    let last = performance.now();
+    function loop(now) {
+      requestAnimationFrame(loop);
+      const dt = clamp((now - last) / 1000, 0, 0.033);
+      last = now;
+
+      if (!state.running || state.paused) { draw(); return; }
+
+      state.time += dt;
+      state.spawnTimer -= dt;
+      if (state.spawnTimer <= 0) {
+        spawnEnemy();
+        // diminui o tempo entre spawns conforme a wave aumenta
+        state.spawnTimer = clamp(1.2 - state.wave * 0.08, 0.25, 1.2);
+      }
+
+      // progressão de waves
+      if (Math.floor(state.time) % 20 === 0 && Math.floor(state.time) !== 0) {
+        // a cada 20s subimos a onda
+        state.wave = 1 + Math.floor(state.time / 20);
+      }
+
+      // movimentação do jogador
+      const p = state.player;
+      let dx = 0, dy = 0;
+      if (keys.has('w')) dy -= 1;
+      if (keys.has('s')) dy += 1;
+      if (keys.has('a')) dx -= 1;
+      if (keys.has('d')) dx += 1;
+      const len = Math.hypot(dx, dy) || 1;
+      p.x += (dx/len) * p.speed * dt;
+      p.y += (dy/len) * p.speed * dt;
+      p.x = clamp(p.x, p.r, innerWidth - p.r);
+      p.y = clamp(p.y, p.r, innerHeight - p.r);
+
+      if (mouse.down) shoot();
+
+      // atualizar balas
+      for (let i = state.bullets.length - 1; i >= 0; i--) {
+        const b = state.bullets[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+        if (b.life <= 0 || b.x < -50 || b.x > innerWidth+50 || b.y < -50 || b.y > innerHeight+50) {
+          state.bullets.splice(i,1);
+        }
+      }
+
+      // inimigos perseguem o jogador
+      for (let i = state.enemies.length - 1; i >= 0; i--) {
+        const e = state.enemies[i];
+        const a = Math.atan2(p.y - e.y, p.x - e.x);
+        e.x += Math.cos(a) * e.speed * dt;
+        e.y += Math.sin(a) * e.speed * dt;
+
+        // colisão com jogador
+        if (dist(e.x, e.y, p.x, p.y) < e.r + p.r) {
+          p.hp -= 12 * dt; // dano por segundo de contato
+          hpEl.textContent = Math.max(0, p.hp).toFixed(0);
+          spawnBurst(p.x, p.y, 'rgba(255,107,107,0.9)', 6);
+          if (p.hp <= 0) return gameOver();
+        }
+      }
+
+      // colisões bala x inimigo
+      for (let i = state.enemies.length - 1; i >= 0; i--) {
+        const e = state.enemies[i];
+        for (let j = state.bullets.length - 1; j >= 0; j--) {
+          const b = state.bullets[j];
+          if (dist(e.x, e.y, b.x, b.y) < e.r + 4) {
+            e.hp -= 20;
+            state.bullets.splice(j,1);
+            spawnBurst(e.x, e.y, 'rgba(124,255,122,0.9)', 8);
+            if (e.hp <= 0) {
+              state.enemies.splice(i,1);
+              state.score += 10 + state.wave * 2;
+              scoreEl.textContent = state.score;
+              break;
+            }
+          }
+        }
+      }
+
+      updateParticles(dt);
+      draw();
+    }
+
+    function draw() {
+      // fundo
+      ctx.clearRect(0,0,innerWidth,innerHeight);
+      const grd = ctx.createRadialGradient(innerWidth/2, innerHeight/2, 50, innerWidth/2, innerHeight/2, Math.max(innerWidth, innerHeight));
+      grd.addColorStop(0, '#0e1430');
+      grd.addColorStop(1, '#060912');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0,0,innerWidth,innerHeight);
+
+      // linhas de mira
+      ctx.strokeStyle = 'rgba(108,240,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mouse.x, 0); ctx.lineTo(mouse.x, innerHeight);
+      ctx.moveTo(0, mouse.y); ctx.lineTo(innerWidth, mouse.y);
+      ctx.stroke();
+
+      // jogador
+      const p = state.player;
+      // halo
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 10, 0, Math.PI*2);
+      ctx.strokeStyle = 'rgba(108,240,255,0.2)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // corpo
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+      ctx.fillStyle = '#6cf0ff';
+      ctx.shadowColor = '#6cf0ff';
+      ctx.shadowBlur = 16;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // orientação do cano
+      const ang = Math.atan2(mouse.y - p.y, mouse.x - p.x);
+      ctx.strokeStyle = '#b7fbff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + Math.cos(ang) * (p.r + 10), p.y + Math.sin(ang) * (p.r + 10));
+      ctx.stroke();
+
+      // balas
+      ctx.fillStyle = '#b7fbff';
+      for (const b of state.bullets) {
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 4, 0, Math.PI*2);
+        ctx.fill();
+      }
+
+      // inimigos
+      for (const e of state.enemies) {
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fill();
+        // barra de vida
+        const w = 26, h = 4;
+        const pct = clamp(e.hp / (10 + Math.floor(state.wave * 2)), 0, 1);
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(e.x - w/2, e.y - e.r - 10, w, h);
+        ctx.fillStyle = '#7CFF7A';
+        ctx.fillRect(e.x - w/2, e.y - e.r - 10, w * pct, h);
+      }
+
+      // partículas
+      drawParticles();
+
+      // HUD
+      waveEl.textContent = state.wave;
+      hpEl.textContent = Math.max(0, state.player.hp).toFixed(0);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
